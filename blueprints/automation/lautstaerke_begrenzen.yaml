@@ -1,10 +1,9 @@
 blueprint:
   name: Lautstärke begrenzen (mit Notfall-Ausnahme)
   description: >-
-    Begrenzt die Lautstärke von Lautsprechern (z. B. Echos). Sobald ein Gerät die
-    maximale Lautstärke erreicht oder überschreitet, wird sofort die vorherige
-    Lautstärke wiederhergestellt. War schon die vorherige Lautstärke zu hoch,
-    wird auf "Maximum minus Abstand" gesetzt.
+    Begrenzt die Lautstärke von Lautsprechern (z. B. Echos). Stellt jemand ein
+    Gerät über das Maximum, wird es sofort auf das Maximum gesetzt (Standard)
+    oder wahlweise auf die vorherige Lautstärke zurückgestellt.
 
 
     **Limits per Label:** Labels an Entität oder Gerät legen Werte pro Lautsprecher
@@ -82,11 +81,27 @@ blueprint:
               domain:
                 - input_number
                 - number
+        ziel_modus:
+          name: Zurückstellen auf
+          description: >-
+            Maximum: Lautstärke über dem Maximum wird auf das Maximum gesetzt
+            (30 → 90 bei Maximum 60 ergibt 60). Vorherige: Erreicht oder
+            überschreitet die Lautstärke das Maximum, wird die vorherige
+            wiederhergestellt (30 → 90 ergibt 30).
+          default: maximum
+          selector:
+            select:
+              mode: list
+              options:
+                - label: Maximum
+                  value: maximum
+                - label: Vorherige Lautstärke
+                  value: vorherige
         abstand:
           name: Abstand zum Maximum
           description: >-
-            Wird abgezogen, wenn schon die vorherige Lautstärke zu hoch war
-            (z. B. nach einem Neustart).
+            Nur bei "Vorherige Lautstärke": wird abgezogen, wenn schon die
+            vorherige Lautstärke zu hoch war (z. B. nach einem Neustart).
           default: 5
           selector:
             number:
@@ -161,6 +176,7 @@ variables:
   limit_prozent: !input limit_prozent
   limit_helfer: !input limit_helfer
   abstand: !input abstand
+  ziel_modus: !input ziel_modus
   limit_aus_label: !input limit_aus_label
   automationen_erlauben: !input automationen_erlauben
   ausnahmen: !input ausnahmen
@@ -217,7 +233,7 @@ actions:
                   {% set h = states(limit_helfer) | float(none) if limit_helfer else none %}
                   {% set limit = (w.max | min) if w.max else (((h * 100) if h <= 1 else h) if h is not none else limit_prozent | float) %}
                   {% set ziel = (w.min | min) if w.min else reset_prozent | float %}
-                  {% set ziel = ziel if ziel < limit else [limit - abstand | float, 0] | max %}
+                  {% if ziel_modus == 'maximum' %}{% set ziel = [ziel, limit] | min %}{% elif ziel >= limit %}{% set ziel = [limit - abstand | float, 0] | max %}{% endif %}
                   {% set ergebnis.liste = ergebnis.liste + [{'entity_id': e, 'volume': (ziel / 100) | round(2)}] %}
                 {% endfor %}
                 {{ ergebnis.liste }}
@@ -263,16 +279,21 @@ actions:
                 {% else %}{{ limit_prozent | float }}{% endif %}
               neu: "{{ trigger.to_state.attributes.volume_level | float(none) }}"
               alt: "{{ trigger.from_state.attributes.volume_level | float(none) }}"
-          # Nur eingreifen, wenn das Limit erreicht oder überschritten ist
+          # Nur eingreifen, wenn das Limit überschritten (Modus Maximum)
+          # bzw. erreicht oder überschritten ist (Modus Vorherige)
           - condition: template
-            value_template: "{{ neu is not none and (neu * 100) | round(1) >= limit | float }}"
+            value_template: >-
+              {% set n = (neu * 100) | round(1) if neu is not none else none %}
+              {{ n is not none and (n > limit | float if ziel_modus == 'maximum' else n >= limit | float) }}
           # volume_level erwartet 0..1, daher /100
           - action: media_player.volume_set
             target:
               entity_id: "{{ trigger.entity_id }}"
             data:
               volume_level: >-
-                {% if alt is not none and (alt * 100) | round(1) < limit | float %}
+                {% if ziel_modus == 'maximum' %}
+                  {{ (limit | float / 100) | round(2) }}
+                {% elif alt is not none and (alt * 100) | round(1) < limit | float %}
                   {{ alt }}
                 {% else %}
                   {{ ([limit | float - abstand | float, 0] | max / 100) | round(2) }}
