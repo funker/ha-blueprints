@@ -20,6 +20,8 @@ blueprint:
     Automation alle Geräte ab: als Lautsprecher einfach die volume-limit-Labels
     auswählen. Bei mehreren solchen Labels gilt das niedrigste. Reihenfolge:
     Label, dann Helfer, dann fester Prozentwert.
+
+
     Pro Echo nur eine Integration wählen (Alexa Media Player ODER Alexa Devices),
     sonst wird doppelt zurückgestellt.
 
