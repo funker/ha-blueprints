@@ -8,5 +8,6 @@ Eigene Home-Assistant-Blueprints.
 
 ## Installation
 
-Das Repo ist privat, daher funktioniert „Blueprint importieren“ per URL nicht.
-Datei nach `config/blueprints/automation/funker/` kopieren und Automationen neu laden.
+[![Blueprint importieren](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ffunker%2Fha-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Flautstaerke_begrenzen.yaml)
+
+Oder in Home Assistant unter Einstellungen → Automationen & Szenen → Blueprints → „Blueprint importieren“ die URL der YAML-Datei eingeben.
