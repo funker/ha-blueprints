@@ -7,27 +7,31 @@ blueprint:
     wird auf "Maximum minus Abstand" gesetzt.
 
 
+    **Limits per Label:** Labels an Entität oder Gerät legen Werte pro Lautsprecher
+    fest (in Prozent, an das Gerät geht 0 bis 1, also 60 % = 0.6):
+
+    - `volume-max-60`: maximale Lautstärke 60 % (auch `volume-limit-60`).
+
+    - `volume-min-30`: Lautstärke, auf die nach Ende eines Overrides gestellt wird.
+
+    Bei mehreren Labels gilt jeweils das niedrigste. Reihenfolge: Label, dann
+    Helfer, dann fester Wert. Als Lautsprecher können direkt die Labels gewählt
+    werden, dann deckt eine Automation alle Geräte ab.
+
+
     **Notfälle:** Lauter stellen durch HA-Automationen und Skripte (z. B. Rauch-
-    oder Wasseralarm) bleibt erlaubt. Zusätzlich pausiert die Begrenzung ganz,
-    solange eine der Ausnahme-Entitäten aktiv ist (an, offen, ausgelöst).
+    oder Wasseralarm) bleibt erlaubt. Solange eine Ausnahme-Entität aktiv ist
+    (an, offen, ausgelöst), wird nicht begrenzt.
 
 
-    Lautsprecher lassen sich per Gerät, Entität, Bereich oder Label auswählen.
-
-
-    **Limit per Label:** Trägt ein Lautsprecher (Entität oder Gerät) ein Label
-    wie `volume-limit-80`, gilt dafür 80 % (= volume_level 0.8). So deckt eine
-    Automation alle Geräte ab: als Lautsprecher einfach die volume-limit-Labels
-    auswählen. Bei mehreren solchen Labels gilt das niedrigste. Reihenfolge:
-    Label, dann Helfer, dann fester Prozentwert.
+    **Override (z. B. Partymodus):** Solange ein Override an ist, ist jede
+    Lautstärke erlaubt. Geht er aus, werden alle Lautsprecher auf ihren
+    volume-min-Wert gestellt (sonst auf den Standardwert).
 
 
     Pro Echo nur eine Integration wählen (Alexa Media Player ODER Alexa Devices),
-    sonst wird doppelt zurückgestellt.
-
-
-    Hinweis: Das Gerät ist für ein bis zwei Sekunden lauter, bis HA die Änderung
-    gemeldet bekommt und zurückstellt.
+    sonst wird doppelt zurückgestellt. Das Gerät ist für ein bis zwei Sekunden
+    lauter, bis HA die Änderung gemeldet bekommt und zurückstellt.
   domain: automation
   author: funker
   source_url: https://github.com/funker/ha-blueprints/blob/main/blueprints/automation/lautstaerke_begrenzen.yaml
@@ -46,10 +50,10 @@ blueprint:
       icon: mdi:volume-high
       input:
         limit_aus_label:
-          name: Limit aus Labels übernehmen
+          name: Werte aus Labels übernehmen
           description: >-
-            Labels nach dem Muster volume-limit-NN (NN = Prozent) an Entität oder
-            Gerät legen das Limit fest und haben Vorrang.
+            Labels volume-max-NN / volume-limit-NN und volume-min-NN (NN = Prozent)
+            an Entität oder Gerät haben Vorrang.
           default: true
           selector:
             boolean: {}
@@ -117,66 +121,159 @@ blueprint:
                 - input_boolean
                 - switch
                 - alarm_control_panel
+    override:
+      name: Override (z. B. Partymodus)
+      icon: mdi:party-popper
+      input:
+        override_entitaeten:
+          name: Override-Schalter
+          description: >-
+            Solange einer davon an ist, ist jede Lautstärke erlaubt. Beim
+            Ausschalten werden alle Lautsprecher zurückgestellt.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              domain:
+                - input_boolean
+                - switch
+                - binary_sensor
+        reset_prozent:
+          name: Lautstärke nach Override
+          description: >-
+            Gilt für Lautsprecher ohne volume-min-Label. Wird nie höher als deren
+            Maximum gesetzt.
+          default: 30
+          selector:
+            number:
+              min: 5
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
 
 mode: queued
 max: 20
 max_exceeded: silent
 
 variables:
+  lautsprecher: !input lautsprecher
   limit_prozent: !input limit_prozent
   limit_helfer: !input limit_helfer
   abstand: !input abstand
   limit_aus_label: !input limit_aus_label
   automationen_erlauben: !input automationen_erlauben
   ausnahmen: !input ausnahmen
+  override_entitaeten: !input override_entitaeten
+  reset_prozent: !input reset_prozent
 
 triggers:
   - trigger: media_player.volume_changed
+    id: lautstaerke
     target: !input lautsprecher
     options:
       threshold:
         type: any
-
-conditions:
-  # Änderung kam nicht von einer HA-Automation/einem Skript (falls erlaubt)
-  - condition: template
-    value_template: >-
-      {{ not automationen_erlauben or trigger.to_state.context.parent_id is none }}
-  # Keine Ausnahme-Entität aktiv
-  - condition: template
-    value_template: >-
-      {{ ausnahmen | select('is_state', ['on', 'open', 'triggered']) | list | count == 0 }}
+  - trigger: state
+    id: override_aus
+    entity_id: !input override_entitaeten
+    from: "on"
+    to: "off"
 
 actions:
-  - variables:
-      # Limit in Prozent: Label > Helfer > fester Wert
-      limit: >-
-        {% set ns = namespace(werte=[]) %}
-        {% if limit_aus_label %}
-          {% set dev = device_id(trigger.entity_id) %}
-          {% set ids = labels(trigger.entity_id) + (labels(dev) if dev else []) %}
-          {% for l in ids + (ids | map('label_name') | list) %}
-            {% set m = (l | string) | regex_findall('^volume[_-]limit[_-]([0-9]{1,3})$', ignorecase=True) %}
-            {% if m %}{% set ns.werte = ns.werte + [m[0] | int] %}{% endif %}
-          {% endfor %}
-        {% endif %}
-        {% set h = states(limit_helfer) | float(none) if limit_helfer else none %}
-        {% if ns.werte %}{{ ns.werte | min }}
-        {% elif h is not none %}{{ (h * 100) if h <= 1 else h }}
-        {% else %}{{ limit_prozent | float }}{% endif %}
-      neu: "{{ trigger.to_state.attributes.volume_level | float(none) }}"
-      alt: "{{ trigger.from_state.attributes.volume_level | float(none) }}"
-  # Nur eingreifen, wenn das Limit erreicht oder überschritten ist
-  - condition: template
-    value_template: "{{ neu is not none and (neu * 100) | round(1) >= limit | float }}"
-  # volume_level erwartet 0..1, daher /100
-  - action: media_player.volume_set
-    target:
-      entity_id: "{{ trigger.entity_id }}"
-    data:
-      volume_level: >-
-        {% if alt is not none and (alt * 100) | round(1) < limit | float %}
-          {{ alt }}
-        {% else %}
-          {{ ([limit | float - abstand | float, 0] | max / 100) | round(2) }}
-        {% endif %}
+  - choose:
+      # Override beendet: alle Lautsprecher auf ihren volume-min-Wert stellen
+      - conditions:
+          - condition: trigger
+            id: override_aus
+        sequence:
+          - variables:
+              geraete: >-
+                {% set t = lautsprecher %}
+                {% macro liste(k) %}{% set v = t.get(k, []) %}{{ ([v] if v is string else v) | to_json }}{% endmacro %}
+                {% set ns = namespace(e=liste('entity_id') | from_json, a=liste('area_id') | from_json, d=liste('device_id') | from_json) %}
+                {% for f in liste('floor_id') | from_json %}{% set ns.a = ns.a + floor_areas(f) %}{% endfor %}
+                {% for l in liste('label_id') | from_json %}
+                  {% set ns.e = ns.e + label_entities(l) %}
+                  {% set ns.d = ns.d + label_devices(l) %}
+                  {% set ns.a = ns.a + label_areas(l) %}
+                {% endfor %}
+                {% for a in ns.a %}{% set ns.e = ns.e + area_entities(a) %}{% endfor %}
+                {% for d in ns.d %}{% set ns.e = ns.e + device_entities(d) %}{% endfor %}
+                {% set ns.e = ns.e | select('match', 'media_player\\.') | unique | list %}
+                {% set ergebnis = namespace(liste=[]) %}
+                {% for e in ns.e if state_attr(e, 'volume_level') is not none %}
+                  {% set dev = device_id(e) %}
+                  {% set ids = labels(e) + (labels(dev) if dev else []) %}
+                  {% set w = namespace(max=[], min=[]) %}
+                  {% if limit_aus_label %}
+                    {% for l in ids + (ids | map('label_name') | list) %}
+                      {% set mx = (l | string) | regex_findall('^volume[_-](?:max|limit)[_-]([0-9]{1,3})$', ignorecase=True) %}
+                      {% set mn = (l | string) | regex_findall('^volume[_-]min[_-]([0-9]{1,3})$', ignorecase=True) %}
+                      {% if mx %}{% set w.max = w.max + [mx[0] | int] %}{% endif %}
+                      {% if mn %}{% set w.min = w.min + [mn[0] | int] %}{% endif %}
+                    {% endfor %}
+                  {% endif %}
+                  {% set h = states(limit_helfer) | float(none) if limit_helfer else none %}
+                  {% set limit = (w.max | min) if w.max else (((h * 100) if h <= 1 else h) if h is not none else limit_prozent | float) %}
+                  {% set ziel = (w.min | min) if w.min else reset_prozent | float %}
+                  {% set ziel = ziel if ziel < limit else [limit - abstand | float, 0] | max %}
+                  {% set ergebnis.liste = ergebnis.liste + [{'entity_id': e, 'volume': (ziel / 100) | round(2)}] %}
+                {% endfor %}
+                {{ ergebnis.liste }}
+          - repeat:
+              for_each: "{{ geraete }}"
+              sequence:
+                - action: media_player.volume_set
+                  continue_on_error: true
+                  target:
+                    entity_id: "{{ repeat.item.entity_id }}"
+                  data:
+                    volume_level: "{{ repeat.item.volume }}"
+
+      # Lautstärke geändert: begrenzen, wenn nötig
+      - conditions:
+          - condition: trigger
+            id: lautstaerke
+          # Änderung kam nicht von einer HA-Automation/einem Skript (falls erlaubt)
+          - condition: template
+            value_template: >-
+              {{ not automationen_erlauben or trigger.to_state.context.parent_id is none }}
+          # Keine Ausnahme und kein Override aktiv
+          - condition: template
+            value_template: >-
+              {{ (ausnahmen + override_entitaeten)
+                 | select('is_state', ['on', 'open', 'triggered']) | list | count == 0 }}
+        sequence:
+          - variables:
+              # Limit in Prozent: Label > Helfer > fester Wert
+              limit: >-
+                {% set ns = namespace(werte=[]) %}
+                {% if limit_aus_label %}
+                  {% set dev = device_id(trigger.entity_id) %}
+                  {% set ids = labels(trigger.entity_id) + (labels(dev) if dev else []) %}
+                  {% for l in ids + (ids | map('label_name') | list) %}
+                    {% set m = (l | string) | regex_findall('^volume[_-](?:max|limit)[_-]([0-9]{1,3})$', ignorecase=True) %}
+                    {% if m %}{% set ns.werte = ns.werte + [m[0] | int] %}{% endif %}
+                  {% endfor %}
+                {% endif %}
+                {% set h = states(limit_helfer) | float(none) if limit_helfer else none %}
+                {% if ns.werte %}{{ ns.werte | min }}
+                {% elif h is not none %}{{ (h * 100) if h <= 1 else h }}
+                {% else %}{{ limit_prozent | float }}{% endif %}
+              neu: "{{ trigger.to_state.attributes.volume_level | float(none) }}"
+              alt: "{{ trigger.from_state.attributes.volume_level | float(none) }}"
+          # Nur eingreifen, wenn das Limit erreicht oder überschritten ist
+          - condition: template
+            value_template: "{{ neu is not none and (neu * 100) | round(1) >= limit | float }}"
+          # volume_level erwartet 0..1, daher /100
+          - action: media_player.volume_set
+            target:
+              entity_id: "{{ trigger.entity_id }}"
+            data:
+              volume_level: >-
+                {% if alt is not none and (alt * 100) | round(1) < limit | float %}
+                  {{ alt }}
+                {% else %}
+                  {{ ([limit | float - abstand | float, 0] | max / 100) | round(2) }}
+                {% endif %}
