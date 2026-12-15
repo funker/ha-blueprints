@@ -1,0 +1,152 @@
+blueprint:
+  name: Lautstärke begrenzen (mit Notfall-Ausnahme)
+  description: >-
+    Begrenzt die Lautstärke von Lautsprechern (z. B. Echos). Sobald ein Gerät die
+    maximale Lautstärke erreicht oder überschreitet, wird sofort die vorherige
+    Lautstärke wiederhergestellt. War schon die vorherige Lautstärke zu hoch,
+    wird auf "Maximum minus Abstand" gesetzt.
+
+
+    **Notfälle:** Lauter stellen durch HA-Automationen und Skripte (z. B. Rauch-
+    oder Wasseralarm) bleibt erlaubt. Zusätzlich pausiert die Begrenzung ganz,
+    solange eine der Ausnahme-Entitäten aktiv ist (an, offen, ausgelöst).
+
+
+    Lautsprecher lassen sich per Gerät, Entität, Bereich oder Label auswählen.
+    Pro Echo nur eine Integration wählen (Alexa Media Player ODER Alexa Devices),
+    sonst wird doppelt zurückgestellt.
+
+
+    Hinweis: Das Gerät ist für ein bis zwei Sekunden lauter, bis HA die Änderung
+    gemeldet bekommt und zurückstellt.
+  domain: automation
+  author: funker
+  source_url: https://github.com/funker/ha-blueprints/blob/main/blueprints/automation/lautstaerke_begrenzen.yaml
+  homeassistant:
+    min_version: "2026.12.0"
+  input:
+    lautsprecher:
+      name: Lautsprecher
+      description: Geräte, Entitäten, Bereiche oder Labels mit Media-Playern.
+      selector:
+        target:
+          entity:
+            domain: media_player
+    grenzwert:
+      name: Grenzwert
+      icon: mdi:volume-high
+      input:
+        limit_prozent:
+          name: Maximale Lautstärke
+          description: Gilt, wenn unten kein Helfer gewählt ist.
+          default: 50
+          selector:
+            number:
+              min: 5
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        limit_helfer:
+          name: Helfer für maximale Lautstärke (optional)
+          description: >-
+            Zahl-Helfer (input_number oder number). Werte von 0 bis 1 werden als
+            Anteil gelesen (0,5 = 50 %), größere als Prozent. Wenn gesetzt,
+            ersetzt er den Prozentwert oben.
+          default: ""
+          selector:
+            entity:
+              domain:
+                - input_number
+                - number
+        abstand:
+          name: Abstand zum Maximum
+          description: >-
+            Wird abgezogen, wenn schon die vorherige Lautstärke zu hoch war
+            (z. B. nach einem Neustart).
+          default: 5
+          selector:
+            number:
+              min: 1
+              max: 30
+              step: 1
+              unit_of_measurement: "%"
+              mode: box
+    notfall:
+      name: Notfall-Ausnahmen
+      icon: mdi:alarm-light
+      input:
+        automationen_erlauben:
+          name: HA-Automationen und Skripte dürfen lauter stellen
+          description: >-
+            Begrenzt wird dann nur, wenn jemand selbst lauter stellt (Sprache,
+            App, Taste, HA-Oberfläche).
+          default: true
+          selector:
+            boolean: {}
+        ausnahmen:
+          name: Ausnahme-Entitäten
+          description: >-
+            Solange eine davon aktiv ist (on, open, triggered), wird nicht
+            begrenzt. Z. B. Rauch-, CO- und Wassermelder oder ein Alarm-Panel.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              domain:
+                - binary_sensor
+                - input_boolean
+                - switch
+                - alarm_control_panel
+
+mode: queued
+max: 20
+max_exceeded: silent
+
+variables:
+  limit_prozent: !input limit_prozent
+  limit_helfer: !input limit_helfer
+  abstand: !input abstand
+  automationen_erlauben: !input automationen_erlauben
+  ausnahmen: !input ausnahmen
+
+triggers:
+  - trigger: media_player.volume_changed
+    target: !input lautsprecher
+    options:
+      threshold:
+        type: any
+
+conditions:
+  # Änderung kam nicht von einer HA-Automation/einem Skript (falls erlaubt)
+  - condition: template
+    value_template: >-
+      {{ not automationen_erlauben or trigger.to_state.context.parent_id is none }}
+  # Keine Ausnahme-Entität aktiv
+  - condition: template
+    value_template: >-
+      {{ ausnahmen | select('is_state', ['on', 'open', 'triggered']) | list | count == 0 }}
+  # Grenzwert erreicht oder überschritten
+  - condition: template
+    value_template: >-
+      {% set h = states(limit_helfer) | float(none) if limit_helfer else none %}
+      {% set limit = ((h * 100) if h <= 1 else h) if h is not none else limit_prozent | float %}
+      {% set neu = trigger.to_state.attributes.volume_level | float(none) %}
+      {{ neu is not none and (neu * 100) | round(1) >= limit }}
+
+actions:
+  - variables:
+      ziel: >-
+        {% set h = states(limit_helfer) | float(none) if limit_helfer else none %}
+        {% set limit = ((h * 100) if h <= 1 else h) if h is not none else limit_prozent | float %}
+        {% set alt = trigger.from_state.attributes.volume_level | float(none) %}
+        {% if alt is not none and (alt * 100) | round(1) < limit %}
+          {{ alt }}
+        {% else %}
+          {{ ([limit - abstand | float, 0] | max / 100) | round(2) }}
+        {% endif %}
+  - action: media_player.volume_set
+    target:
+      entity_id: "{{ trigger.entity_id }}"
+    data:
+      volume_level: "{{ ziel | float }}"
