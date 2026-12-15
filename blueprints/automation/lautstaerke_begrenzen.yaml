@@ -13,6 +13,13 @@ blueprint:
 
 
     Lautsprecher lassen sich per Gerät, Entität, Bereich oder Label auswählen.
+
+
+    **Limit per Label:** Trägt ein Lautsprecher (Entität oder Gerät) ein Label
+    wie `volume-limit-80`, gilt dafür 80 % (= volume_level 0.8). So deckt eine
+    Automation alle Geräte ab: als Lautsprecher einfach die volume-limit-Labels
+    auswählen. Bei mehreren solchen Labels gilt das niedrigste. Reihenfolge:
+    Label, dann Helfer, dann fester Prozentwert.
     Pro Echo nur eine Integration wählen (Alexa Media Player ODER Alexa Devices),
     sonst wird doppelt zurückgestellt.
 
@@ -36,9 +43,19 @@ blueprint:
       name: Grenzwert
       icon: mdi:volume-high
       input:
+        limit_aus_label:
+          name: Limit aus Labels übernehmen
+          description: >-
+            Labels nach dem Muster volume-limit-NN (NN = Prozent) an Entität oder
+            Gerät legen das Limit fest und haben Vorrang.
+          default: true
+          selector:
+            boolean: {}
         limit_prozent:
           name: Maximale Lautstärke
-          description: Gilt, wenn unten kein Helfer gewählt ist.
+          description: >-
+            In Prozent (80 % = volume_level 0.8). Gilt, wenn weder Label noch
+            Helfer ein Limit liefern.
           default: 50
           selector:
             number:
@@ -107,6 +124,7 @@ variables:
   limit_prozent: !input limit_prozent
   limit_helfer: !input limit_helfer
   abstand: !input abstand
+  limit_aus_label: !input limit_aus_label
   automationen_erlauben: !input automationen_erlauben
   ausnahmen: !input ausnahmen
 
@@ -126,27 +144,37 @@ conditions:
   - condition: template
     value_template: >-
       {{ ausnahmen | select('is_state', ['on', 'open', 'triggered']) | list | count == 0 }}
-  # Grenzwert erreicht oder überschritten
-  - condition: template
-    value_template: >-
-      {% set h = states(limit_helfer) | float(none) if limit_helfer else none %}
-      {% set limit = ((h * 100) if h <= 1 else h) if h is not none else limit_prozent | float %}
-      {% set neu = trigger.to_state.attributes.volume_level | float(none) %}
-      {{ neu is not none and (neu * 100) | round(1) >= limit }}
 
 actions:
   - variables:
-      ziel: >-
-        {% set h = states(limit_helfer) | float(none) if limit_helfer else none %}
-        {% set limit = ((h * 100) if h <= 1 else h) if h is not none else limit_prozent | float %}
-        {% set alt = trigger.from_state.attributes.volume_level | float(none) %}
-        {% if alt is not none and (alt * 100) | round(1) < limit %}
-          {{ alt }}
-        {% else %}
-          {{ ([limit - abstand | float, 0] | max / 100) | round(2) }}
+      # Limit in Prozent: Label > Helfer > fester Wert
+      limit: >-
+        {% set ns = namespace(werte=[]) %}
+        {% if limit_aus_label %}
+          {% set dev = device_id(trigger.entity_id) %}
+          {% set ids = labels(trigger.entity_id) + (labels(dev) if dev else []) %}
+          {% for l in ids + (ids | map('label_name') | list) %}
+            {% set m = (l | string) | regex_findall('^volume[_-]limit[_-]([0-9]{1,3})$', ignorecase=True) %}
+            {% if m %}{% set ns.werte = ns.werte + [m[0] | int] %}{% endif %}
+          {% endfor %}
         {% endif %}
+        {% set h = states(limit_helfer) | float(none) if limit_helfer else none %}
+        {% if ns.werte %}{{ ns.werte | min }}
+        {% elif h is not none %}{{ (h * 100) if h <= 1 else h }}
+        {% else %}{{ limit_prozent | float }}{% endif %}
+      neu: "{{ trigger.to_state.attributes.volume_level | float(none) }}"
+      alt: "{{ trigger.from_state.attributes.volume_level | float(none) }}"
+  # Nur eingreifen, wenn das Limit erreicht oder überschritten ist
+  - condition: template
+    value_template: "{{ neu is not none and (neu * 100) | round(1) >= limit | float }}"
+  # volume_level erwartet 0..1, daher /100
   - action: media_player.volume_set
     target:
       entity_id: "{{ trigger.entity_id }}"
     data:
-      volume_level: "{{ ziel | float }}"
+      volume_level: >-
+        {% if alt is not none and (alt * 100) | round(1) < limit | float %}
+          {{ alt }}
+        {% else %}
+          {{ ([limit | float - abstand | float, 0] | max / 100) | round(2) }}
+        {% endif %}
