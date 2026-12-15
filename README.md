@@ -34,3 +34,7 @@ docs/
 
 Pfade bestehender Blueprints nicht ändern: Die `source_url` ist der Anker für „Blueprint neu importieren“.
 Eingaben (Input-Keys) nicht umbenennen oder entfernen, neue Eingaben immer mit `default`.
+
+## Lizenz
+
+[MIT](LICENSE)
